@@ -47,8 +47,18 @@ def _ensure_strict_json_schema(
             _ensure_strict_json_schema(definition_schema, path=(*path, "definitions", definition_name), root=root)
 
     typ = json_schema.get("type")
-    if typ == "object" and "additionalProperties" not in json_schema:
-        json_schema["additionalProperties"] = False
+    # Strict schemas must always set additionalProperties=false. Pydantic's
+    # extra="allow" emits True; only coerce boolean values so Dict[str, ...]
+    # schema-valued additionalProperties still surface as an error (#2740).
+    if typ == "object":
+        additional = json_schema.get("additionalProperties", False)
+        if isinstance(additional, bool):
+            json_schema["additionalProperties"] = False
+        elif additional is not None:
+            raise TypeError(
+                f"additionalProperties as a schema is not supported in strict mode at path {'.'.join(path) or 'root'}; "
+                "use a closed object model instead of Dict/Mapping with free-form values"
+            )
 
     # object types
     # { 'type': 'object', 'properties': { 'a':  {...} } }

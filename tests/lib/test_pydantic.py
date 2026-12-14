@@ -409,3 +409,16 @@ def test_nested_inline_ref_expansion() -> None:
                 "additionalProperties": False,
             }
         )
+
+
+def test_extra_allow_forces_additional_properties_false() -> None:
+    """extra="allow" must still produce strict schemas the API accepts (#2740)."""
+    from pydantic import ConfigDict
+
+    class AllowExtra(BaseModel):
+        model_config = ConfigDict(extra="allow")
+        name: str
+
+    schema = to_strict_json_schema(AllowExtra)
+    assert schema["additionalProperties"] is False
+    assert schema["required"] == ["name"]
