@@ -228,7 +228,8 @@ def sync__init__(
     if provider_runtime is not None:
         base_url = provider_runtime.base_url
     elif base_url is None:
-        base_url = _sdk_client.os.environ.get("OPENAI_BASE_URL")
+        # Treat empty OPENAI_BASE_URL like unset so the default API host is used (#2927).
+        base_url = _sdk_client.os.environ.get("OPENAI_BASE_URL") or None
     self._base_url_was_default = provider_runtime is None and base_url is None
     self._data_residency = data_residency
     if base_url is None:
@@ -711,7 +712,8 @@ def async__init__(
     if provider_runtime is not None:
         base_url = provider_runtime.base_url
     elif base_url is None:
-        base_url = _sdk_client.os.environ.get("OPENAI_BASE_URL")
+        # Treat empty OPENAI_BASE_URL like unset so the default API host is used (#2927).
+        base_url = _sdk_client.os.environ.get("OPENAI_BASE_URL") or None
     self._base_url_was_default = provider_runtime is None and base_url is None
     self._data_residency = data_residency
     if base_url is None:

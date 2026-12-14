@@ -1213,6 +1213,13 @@ class TestOpenAI:
             client = OpenAI(api_key=api_key, admin_api_key=admin_api_key, _strict_response_validation=True)
             assert client.base_url == "http://localhost:5000/from/env/"
 
+    def test_empty_base_url_env_falls_back_to_default(self) -> None:
+        # Empty OPENAI_BASE_URL must not disable the default host (#2927).
+        with update_env(OPENAI_BASE_URL=""):
+            client = OpenAI(api_key=api_key, admin_api_key=admin_api_key, _strict_response_validation=True)
+            assert client.base_url == "https://api.openai.com/v1/"
+            assert client._base_url_was_default is True
+
     @pytest.mark.parametrize(
         "client",
         [
