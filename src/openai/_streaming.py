@@ -359,10 +359,17 @@ class SSEDecoder:
         self._data = []
         self._last_event_id = None
         self._retry = None
+        self._leading_bom_stripped = False
 
     def _decode_lines(self, lines: Iterator[bytes]) -> Iterator[ServerSentEvent]:
         for raw_line in lines:
-            sse = self.decode(raw_line.decode("utf-8"))
+            text = raw_line.decode("utf-8")
+            # WHATWG SSE: a single UTF-8 BOM may appear at the start of the stream.
+            if not self._leading_bom_stripped:
+                if text.startswith("\ufeff"):
+                    text = text[1:]
+                self._leading_bom_stripped = True
+            sse = self.decode(text)
             if sse:
                 yield sse
 

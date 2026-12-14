@@ -616,3 +616,47 @@ def make_event_iterator(
     return AsyncStream(
         cast_to=object, client=async_client, response=httpx2.Response(200, content=to_aiter(content))
     )._iter_events()
+
+
+@pytest.mark.parametrize("sync", [True, False], ids=["sync", "async"])
+async def test_sse_decoder_strips_leading_utf8_bom(sync: bool, client: OpenAI, async_client: AsyncOpenAI) -> None:
+    """WHATWG allows one UTF-8 BOM at the start of an event stream."""
+    from openai._streaming import SSEDecoder
+    import json
+
+    payload = b'\xef\xbb\xbfdata: {"ok":true}\n\n'
+    decoder = SSEDecoder()
+    if sync:
+        events = list(decoder.iter_bytes(iter([payload])))
+    else:
+
+        async def agen():
+            yield payload
+
+        events = [event async for event in decoder.aiter_bytes(agen())]
+
+    assert len(events) == 1
+    assert json.loads(events[0].data) == {"ok": True}
+
+
+@pytest.mark.parametrize("sync", [True, False], ids=["sync", "async"])
+async def test_sse_decoder_strips_bom_split_across_chunks(
+    sync: bool, client: OpenAI, async_client: AsyncOpenAI
+) -> None:
+    from openai._streaming import SSEDecoder
+    import json
+
+    chunks = [b"\xef\xbb", b"\xbfdata: {\"ok\":true}\n\n"]
+    decoder = SSEDecoder()
+    if sync:
+        events = list(decoder.iter_bytes(iter(chunks)))
+    else:
+
+        async def agen():
+            for chunk in chunks:
+                yield chunk
+
+        events = [event async for event in decoder.aiter_bytes(agen())]
+
+    assert len(events) == 1
+    assert json.loads(events[0].data) == {"ok": True}
