@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import os
 import inspect
+import threading
 import weakref
 from typing import (
     IO,
@@ -736,6 +737,7 @@ class CachedDiscriminatorType(Protocol):
 
 
 DISCRIMINATOR_CACHE: weakref.WeakKeyDictionary[type, DiscriminatorDetails] = weakref.WeakKeyDictionary()
+_DISCRIMINATOR_BUILD_LOCK = threading.Lock()
 
 
 class DiscriminatorDetails:
@@ -780,71 +782,86 @@ class DiscriminatorDetails:
 
 
 def _build_discriminated_union_meta(*, union: type, meta_annotations: tuple[Any, ...]) -> DiscriminatorDetails | None:
-    try:
-        cached = DISCRIMINATOR_CACHE.get(union)
-    except TypeError:
-        # PEP 604 unions cannot be weakly referenced on Python < 3.14.
-        cached = None
-    if cached is not None:
-        return cached
+    # Serialize build+cache so concurrent first-use cannot cache a half-built
+    # mapping while deferred Pydantic schemas are still materializing (#4036).
+    with _DISCRIMINATOR_BUILD_LOCK:
+        try:
+            cached = DISCRIMINATOR_CACHE.get(union)
+        except TypeError:
+            # PEP 604 unions cannot be weakly referenced on Python < 3.14.
+            cached = None
+        if cached is not None:
+            return cached
 
-    discriminator_field_name: str | None = None
+        discriminator_field_name: str | None = None
 
-    for annotation in meta_annotations:
-        if isinstance(annotation, PropertyInfo) and annotation.discriminator is not None:
-            discriminator_field_name = annotation.discriminator
-            break
+        for annotation in meta_annotations:
+            if isinstance(annotation, PropertyInfo) and annotation.discriminator is not None:
+                discriminator_field_name = annotation.discriminator
+                break
 
-    if not discriminator_field_name:
-        return None
+        if not discriminator_field_name:
+            return None
 
-    mapping: dict[str, type] = {}
-    discriminator_alias: str | None = None
+        mapping: dict[str, type] = {}
+        discriminator_alias: str | None = None
+        skipped_variants = 0
 
-    for variant in get_args(union):
-        variant = strip_annotated_type(variant)
-        if is_basemodel_type(variant):
-            if PYDANTIC_V1:
-                field_info = variant.__fields__.get(discriminator_field_name)
-                if not field_info:
-                    continue
+        for variant in get_args(union):
+            variant = strip_annotated_type(variant)
+            if is_basemodel_type(variant):
+                if PYDANTIC_V1:
+                    field_info = variant.__fields__.get(discriminator_field_name)
+                    if not field_info:
+                        skipped_variants += 1
+                        continue
 
-                # Note: if one variant defines an alias then they all should
-                discriminator_alias = field_info.alias
+                    # Note: if one variant defines an alias then they all should
+                    discriminator_alias = field_info.alias
 
-                if (annotation := getattr(field_info, "annotation", None)) and is_literal_type(annotation):
-                    for entry in get_args(annotation):
-                        if isinstance(entry, str):
-                            mapping[entry] = variant
-            else:
-                field = _extract_field_schema_pv2(variant, discriminator_field_name)
-                if not field:
-                    continue
+                    if (annotation := getattr(field_info, "annotation", None)) and is_literal_type(annotation):
+                        for entry in get_args(annotation):
+                            if isinstance(entry, str):
+                                mapping[entry] = variant
+                else:
+                    # Force schema materialization before reading discriminator
+                    # literals; deferred builds otherwise yield an empty field map.
+                    try:
+                        variant.model_rebuild()
+                    except Exception:
+                        pass
+                    field = _extract_field_schema_pv2(variant, discriminator_field_name)
+                    if not field:
+                        skipped_variants += 1
+                        continue
 
-                # Note: if one variant defines an alias then they all should
-                discriminator_alias = field.get("serialization_alias")
+                    # Note: if one variant defines an alias then they all should
+                    discriminator_alias = field.get("serialization_alias")
 
-                field_schema = field["schema"]
+                    field_schema = field["schema"]
 
-                if field_schema["type"] == "literal":
-                    for entry in field_schema["expected"]:
-                        if isinstance(entry, str):
-                            mapping[entry] = variant
+                    if field_schema["type"] == "literal":
+                        for entry in field_schema["expected"]:
+                            if isinstance(entry, str):
+                                mapping[entry] = variant
 
-    if not mapping:
-        return None
+        if not mapping:
+            return None
 
-    details = DiscriminatorDetails(
-        mapping=mapping,
-        discriminator_field=discriminator_field_name,
-        discriminator_alias=discriminator_alias,
-    )
-    try:
-        DISCRIMINATOR_CACHE.setdefault(union, details)
-    except TypeError:
-        # Caching is optional; still return the discriminator for unsupported keys.
-        pass
-    return details
+        details = DiscriminatorDetails(
+            mapping=mapping,
+            discriminator_field=discriminator_field_name,
+            discriminator_alias=discriminator_alias,
+        )
+        # Never cache an incomplete map — a concurrent cold start can otherwise
+        # permanently mis-decode Responses stream events for the process.
+        if skipped_variants == 0:
+            try:
+                DISCRIMINATOR_CACHE.setdefault(union, details)
+            except TypeError:
+                # Caching is optional; still return the discriminator for unsupported keys.
+                pass
+        return details
 
 
 def _extract_field_schema_pv2(model: type[BaseModel], field_name: str) -> ModelField | None:
