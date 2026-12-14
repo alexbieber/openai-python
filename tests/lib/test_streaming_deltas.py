@@ -76,3 +76,38 @@ def test_invalid_indexed_delta(entry: object, error: type[Exception], message: s
     with pytest.raises(error) as exc_info:
         accumulate_delta({"content": [{"index": 0, "text": "a"}]}, {"content": [entry]})
     assert str(exc_info.value) == message
+
+
+def test_null_type_on_continuation_does_not_wipe_function() -> None:
+    """Explicit type/id null on a tool_call delta must not erase the prior type (#4406)."""
+    acc: dict[object, object] = {
+        "tool_calls": [
+            {
+                "index": 0,
+                "id": "call_n",
+                "type": "function",
+                "function": {"name": "get_weather", "arguments": ""},
+            }
+        ]
+    }
+    accumulate_delta(
+        acc,
+        {
+            "tool_calls": [
+                {
+                    "index": 0,
+                    "id": None,
+                    "type": None,
+                    "function": {"name": None, "arguments": '{"city": "Tokyo"}'},
+                }
+            ]
+        },
+    )
+    assert acc["tool_calls"] == [
+        {
+            "index": 0,
+            "id": "call_n",
+            "type": "function",
+            "function": {"name": "get_weather", "arguments": '{"city": "Tokyo"}'},
+        }
+    ]

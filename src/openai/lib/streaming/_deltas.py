@@ -25,9 +25,12 @@ def accumulate_delta(acc: dict[object, object], delta: dict[object, object]) -> 
         # [{'foo': 'bar', 'index': 0}]
         #
         # the same applies to `type` properties as they're used for
-        # discriminated unions
+        # discriminated unions. Explicit null (common from Pydantic-serialized
+        # OpenAI-compatible gateways) must not wipe a previously set type —
+        # treat it like an omitted field (#4406).
         if key == "index" or key == "type":
-            acc[key] = delta_value
+            if delta_value is not None:
+                acc[key] = delta_value
             continue
 
         if isinstance(acc_value, str) and isinstance(delta_value, str):
